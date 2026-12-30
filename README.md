@@ -73,6 +73,8 @@ fn handle_selected(sdk: &DeviceSdk, selected: &DeviceId, click: Option<Point>) -
 
 `capabilities()` 表示当前会话的可用能力，具体调用仍可能因权限或设备变化失败。`control` 表示配置了控制后端，`touch`、`keys`、`input_text` 反映当前是否可以尝试对应输入。截图、节点和前台查询互相独立，按需调用。SDK 不运行 OCR、AI、聊天判断或自动化任务。
 
+单次查询使用 `Device::foreground_app()`。持续查询时，每台设备创建一个 `Device::foreground_reader()`，在独立线程按需调用 `sample(&stop)`。Android 复用 ADB shell，iOS 复用读取进程并匹配每次刷新编号。调用方设置采样间隔，收到 `Ok(None)` 时清除之前的标识。通信异常后下次调用会重新连接。断开设备前将 `stop` 设为 true 并释放读取器。
+
 | 能力 | Android | iOS |
 | --- | --- | --- |
 | 发现 | 外置 ADB 的 devices -l，含已接入 ADB 的模拟器 | 外置 USB 投屏宿主的 devices 指令 |

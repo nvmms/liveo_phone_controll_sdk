@@ -4,12 +4,12 @@ use crate::{
     *,
 };
 use std::{
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::{Shutdown, TcpStream},
     path::PathBuf,
     process::Stdio,
     sync::{
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc,
     },
     thread,
@@ -174,6 +174,74 @@ impl Adb {
             .to_owned())
     }
 }
+fn focused_package(dump: &str) -> Option<String> {
+    dump.lines()
+        .find_map(|l| l.trim().strip_prefix("mCurrentFocus="))
+        .and_then(|v| v.split_whitespace().find_map(|s| s.split_once('/')))
+        .map(|(p, _)| p.to_owned())
+}
+
+struct FocusShell {
+    process: Process,
+    replies: mpsc::Receiver<Option<String>>,
+}
+impl FocusShell {
+    fn open(adb: &Adb) -> Result<Self> {
+        // Reuse one shell on the selected transport. Only a fixed trigger is
+        // written to stdin; an empty response still ends with a delimiter.
+        let mut process = Process(adb.cmd().args([
+            "shell",
+            "while read tick; do dumpsys -t 2 window | grep mCurrentFocus; echo LYVO_END; done",
+        ]).stdin(Stdio::piped()).spawn()?);
+        let mut output = BufReader::new(process.0.stdout.take().unwrap());
+        let (tx, replies) = mpsc::sync_channel(1);
+        thread::Builder::new().name("adb-focus-output".into()).spawn(move || {
+            let mut line = String::new();
+            let mut app = None;
+            loop {
+                line.clear();
+                if !matches!(output.by_ref().take(8192).read_line(&mut line), Ok(n) if n > 0 && line.ends_with('\n')) {
+                    break;
+                }
+                if line.trim() == "LYVO_END" {
+                    if tx.send(app.take()).is_err() { break; }
+                } else if app.is_none() {
+                    app = focused_package(&line);
+                }
+            }
+        })?;
+        Ok(Self { process, replies })
+    }
+    fn query(&mut self, stop: &AtomicBool) -> Result<Option<String>> {
+        self.process.0.stdin.as_mut().unwrap().write_all(b"1\n")?;
+        process::receive_until(stop, Instant::now() + Duration::from_secs(3), |timeout| {
+            self.replies.recv_timeout(timeout).map_err(|e| match e {
+                mpsc::RecvTimeoutError::Timeout => Error::Timeout,
+                _ => Error::Disconnected,
+            })
+        })
+    }
+}
+struct AndroidForeground {
+    adb: Adb,
+    shell: Option<FocusShell>,
+}
+impl ForegroundReader for AndroidForeground {
+    fn sample(&mut self, stop: &AtomicBool) -> Result<Option<String>> {
+        if stop.load(Ordering::Acquire) {
+            return Err(Error::Disconnected);
+        }
+        if self.shell.is_none() {
+            self.shell = Some(FocusShell::open(&self.adb)?);
+        }
+        let result = self.shell.as_mut().unwrap().query(stop);
+        if result.is_err() {
+            self.shell = None;
+        }
+        result
+    }
+}
+
 struct Phone {
     adb: Adb,
     server: Option<PathBuf>,
@@ -279,11 +347,13 @@ impl Device for Phone {
         let dump = self
             .adb
             .text(&["shell", "dumpsys -t 2 window | grep mCurrentFocus"])?;
-        Ok(dump
-            .lines()
-            .find_map(|l| l.trim().strip_prefix("mCurrentFocus="))
-            .and_then(|v| v.split_whitespace().find_map(|s| s.split_once('/')))
-            .map(|(p, _)| p.to_owned()))
+        Ok(focused_package(&dump))
+    }
+    fn foreground_reader(&self) -> Result<Box<dyn ForegroundReader>> {
+        Ok(Box::new(AndroidForeground {
+            adb: self.adb.clone(),
+            shell: None,
+        }))
     }
     fn nodes(&mut self) -> Result<Snapshot> {
         parse_nodes(

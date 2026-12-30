@@ -150,6 +150,12 @@ pub struct Snapshot {
     pub raw: Vec<u8>,
 }
 
+/// Read only foreground identifiers on a dedicated worker. Reuse one reader
+/// per session, make one request at a time, and signal cancellation on stop.
+pub trait ForegroundReader: Send {
+    fn sample(&mut self, stop: &std::sync::atomic::AtomicBool) -> Result<Option<String>>;
+}
+
 /// One device session. The host chooses which operations to run.
 /// Built-in sessions also clean up on drop. An input timeout must not be retried blindly.
 pub trait Device: Send {
@@ -188,6 +194,10 @@ pub trait Device: Send {
     }
     fn foreground_app(&mut self) -> Result<Option<String>> {
         Err(Error::Unsupported("foreground"))
+    }
+    /// Creates a lazy reader without performing device I/O on the video thread.
+    fn foreground_reader(&self) -> Result<Box<dyn ForegroundReader>> {
+        Err(Error::Unsupported("foreground reader"))
     }
     fn nodes(&mut self) -> Result<Snapshot> {
         Err(Error::Unsupported("nodes"))

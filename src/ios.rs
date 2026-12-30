@@ -9,6 +9,10 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU16, Ordering},
+    },
     thread,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
@@ -105,6 +109,7 @@ impl Adapter for IosAdapter {
             mirror_error: None,
             geometry: None,
             mux: 0,
+            reader_mux: Arc::default(),
         }))
     }
 }
@@ -170,6 +175,80 @@ fn decode(packet: Packet) -> Result<Option<(Geometry, Frame)>> {
     )))
 }
 
+struct IosForeground {
+    path: PathBuf,
+    udid: String,
+    mux: Arc<AtomicU16>,
+    connection: Option<(u16, Pipe)>,
+    sequence: u64,
+}
+impl IosForeground {
+    fn query(&mut self, stop: &AtomicBool) -> Result<Option<String>> {
+        let port = self.mux.load(Ordering::Acquire);
+        let first = self.connection.as_ref().is_none_or(|(old, _)| *old != port);
+        if first {
+            self.connection = None;
+            let reader = open_reader(&self.path, &self.udid, port)?;
+            // Opening the reader already triggers one foreground observation.
+            self.connection = Some((port, reader));
+        }
+        let (_, reader) = self.connection.as_mut().unwrap();
+        if !first {
+            self.sequence += 1;
+            reader.send(
+                &json!({"cmd":"refreshForeground","refreshId":self.sequence}),
+                false,
+            )?;
+        }
+        let deadline = Instant::now() + Duration::from_secs(if first { 20 } else { 5 });
+        loop {
+            let event = process::receive_until(stop, deadline, |timeout| {
+                if self.mux.load(Ordering::Acquire) != port {
+                    return Err(Error::NotReady("foreground transport changed"));
+                }
+                reader.recv(timeout)
+            })?
+            .header;
+            if self.mux.load(Ordering::Acquire) != port || event["event"] != "foreground" {
+                return Err(Error::NotReady("foreground reader"));
+            }
+            // The reader also emits periodic observations and may retry an
+            // ambiguous result. Never consume these as a new query's answer.
+            if !first && event["refreshId"].as_u64() != Some(self.sequence) {
+                continue;
+            }
+            if event["uncertain"] == true {
+                return Ok(None);
+            }
+            let app = event["appId"]
+                .as_str()
+                .ok_or(Error::Protocol("foreground ID"))?;
+            return Ok((!app.is_empty()).then(|| app.to_owned()));
+        }
+    }
+}
+impl ForegroundReader for IosForeground {
+    fn sample(&mut self, stop: &AtomicBool) -> Result<Option<String>> {
+        if stop.load(Ordering::Acquire) {
+            return Err(Error::Disconnected);
+        }
+        let result = self.query(stop);
+        if result.is_err() {
+            self.connection = None;
+        }
+        result
+    }
+}
+
+fn open_reader(path: &Path, udid: &str, port: u16) -> Result<Pipe> {
+    let mut reader = Pipe::open(
+        process::command(path).args(["--foreground", "--visible-nodes"]),
+        false,
+    )?;
+    reader.send(&json!({"udid":udid,"muxPort":port}), false)?;
+    Ok(reader)
+}
+
 struct Phone {
     config: IosAdapter,
     udid: String,
@@ -180,6 +259,7 @@ struct Phone {
     mirror_error: Option<String>,
     geometry: Option<Geometry>,
     mux: u16,
+    reader_mux: Arc<AtomicU16>,
 }
 impl Phone {
     fn fetch(&mut self, force: bool, edge: u32) -> Result<Option<(Geometry, Frame)>> {
@@ -196,6 +276,7 @@ impl Phone {
             .as_u64()
             .and_then(|n| u16::try_from(n).ok())
             .unwrap_or(0);
+        self.reader_mux.store(self.access_port(), Ordering::Release);
         decode(packet)
     }
     fn read(&mut self, force: bool) -> Result<Option<Frame>> {
@@ -203,8 +284,7 @@ impl Phone {
             return Ok(None);
         };
         if self.geometry != Some(g) {
-            self.connecting = None;
-            self.bridge = None;
+            self.clear_control();
             self.geometry = Some(g);
         }
         Ok(Some(f))
@@ -218,8 +298,7 @@ impl Phone {
         };
         if !native.matches_preview(geometry) {
             // Never apply an old touch transform to a newly rotated frame.
-            self.connecting = None;
-            self.bridge = None;
+            self.clear_control();
             self.geometry = None;
             return self.read(true).map(|f| f.map(Into::into));
         }
@@ -229,22 +308,24 @@ impl Phone {
             native_height: native.h,
         }))
     }
+    fn clear_control(&mut self) {
+        self.reader_mux.store(self.mux, Ordering::Release);
+        self.connecting = None;
+        self.bridge = None;
+    }
+    fn access_port(&self) -> u16 {
+        self.bridge
+            .as_ref()
+            .and_then(|b| b.shared_mux)
+            .unwrap_or(self.mux)
+    }
     fn access(&self) -> Result<(Pipe, Option<String>)> {
         let path = self
             .config
             .reader
             .as_ref()
             .ok_or(Error::Unsupported("accessibility provider"))?;
-        let mut reader = Pipe::open(
-            process::command(path).args(["--foreground", "--visible-nodes"]),
-            false,
-        )?;
-        let mux = self
-            .bridge
-            .as_ref()
-            .and_then(|b| b.shared_mux)
-            .unwrap_or(self.mux);
-        reader.send(&json!({"udid":self.udid,"muxPort":mux}), false)?;
+        let reader = open_reader(path, &self.udid, self.access_port())?;
         let event = reader.recv(Duration::from_secs(20))?.header;
         if event["event"] != "foreground" || event["uncertain"] == true {
             return Err(Error::NotReady("foreground"));
@@ -264,7 +345,9 @@ impl Phone {
             result,
             Ok(()) | Err(Error::Unsupported(_)) | Err(Error::Invalid(_))
         ) {
-            self.bridge = None;
+            self.clear_control();
+        } else {
+            self.reader_mux.store(self.access_port(), Ordering::Release);
         }
         result
     }
@@ -315,10 +398,9 @@ impl Device for Phone {
         result
     }
     fn stop_mirror(&mut self) -> Result<()> {
-        self.connecting = None;
-        self.bridge = None;
-        self.geometry = None;
         self.mux = 0;
+        self.clear_control();
+        self.geometry = None;
         if let Some(mut host) = self.host.take() {
             host.request(json!({"cmd":"quit"}), 65)?;
         }
@@ -344,6 +426,21 @@ impl Device for Phone {
     fn foreground_app(&mut self) -> Result<Option<String>> {
         Ok(self.access()?.1)
     }
+    fn foreground_reader(&self) -> Result<Box<dyn ForegroundReader>> {
+        let path = self
+            .config
+            .reader
+            .clone()
+            .ok_or(Error::Unsupported("accessibility provider"))?;
+        self.reader_mux.store(self.access_port(), Ordering::Release);
+        Ok(Box::new(IosForeground {
+            path,
+            udid: self.udid.clone(),
+            mux: self.reader_mux.clone(),
+            connection: None,
+            sequence: 0,
+        }))
+    }
     fn nodes(&mut self) -> Result<Snapshot> {
         let g = self.geometry.ok_or(Error::NotReady("first frame"))?;
         let (mut reader, app) = self.access()?;
@@ -362,8 +459,7 @@ impl Device for Phone {
     }
     fn set_control(&mut self, enabled: bool) -> Result<()> {
         if !enabled {
-            self.connecting = None;
-            self.bridge = None;
+            self.clear_control();
             return Ok(());
         }
         while !self.poll_enable_control()? {
@@ -383,6 +479,7 @@ impl Device for Phone {
             }
             if bridge.poll_ready(&self.udid, geometry)? {
                 self.bridge = Some(bridge);
+                self.reader_mux.store(self.access_port(), Ordering::Release);
                 return Ok(true);
             }
             self.connecting = Some((bridge, deadline));

@@ -51,6 +51,18 @@ fn adapters_with_external_protocol_peers() {
     let mut a = sdk.connect(report.devices.keys().next().unwrap()).unwrap();
     let mut i = sdk.connect(report.devices.keys().last().unwrap()).unwrap();
     assert_eq!(a.foreground_app().unwrap().as_deref(), Some("org.example"));
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let mut reader = a.foreground_reader().unwrap();
+    assert_eq!(
+        reader.sample(&stop).unwrap().as_deref(),
+        Some("org.example")
+    );
+    assert_eq!(reader.sample(&stop).unwrap(), None);
+    assert_eq!(
+        reader.sample(&stop).unwrap().as_deref(),
+        Some("org.example")
+    );
+    drop(reader);
     assert_eq!(a.nodes().unwrap().nodes[0].label, "one");
     assert_eq!(a.screenshot().unwrap().format, Format::Png);
     let peer = thread::spawn(move || {
@@ -114,6 +126,13 @@ fn adapters_with_external_protocol_peers() {
     i.start_mirror().unwrap();
     assert_eq!(i.next_frame().unwrap().unwrap().bytes.len(), 100 * 200 * 4);
     assert_eq!(i.foreground_app().unwrap().as_deref(), Some("sample"));
+    let mut reader = i.foreground_reader().unwrap();
+    assert_eq!(reader.sample(&stop).unwrap().as_deref(), Some("sample"));
+    assert_eq!(reader.sample(&stop).unwrap(), None);
+    assert_eq!(reader.sample(&stop).unwrap().as_deref(), Some("sample2"));
+    stop.store(true, std::sync::atomic::Ordering::Release);
+    assert!(reader.sample(&stop).is_err());
+    drop(reader);
     assert_eq!(i.nodes().unwrap().nodes[0].label, "demo");
     assert!(!i.poll_enable_control().unwrap());
     assert!(!i.capabilities().touch);

@@ -33,6 +33,17 @@ fn main() {
                 "shell" if args[3].starts_with("CLASSPATH=") => {
                     std::thread::sleep(std::time::Duration::from_secs(12))
                 }
+                "shell" if args[3].starts_with("while read") => {
+                    for (index, line) in input.lines().enumerate() {
+                        assert_eq!(line.unwrap(), "1");
+                        if index != 1 {
+                            writeln!(out, "mCurrentFocus=Window{{abc u0 org.example/.Sample}}")
+                                .unwrap();
+                        }
+                        writeln!(out, "LYVO_END").unwrap();
+                        out.flush().unwrap();
+                    }
+                }
                 "shell" if args[3].starts_with("dumpsys") => {
                     println!("mCurrentFocus=Window{{abc u0 org.example/.Sample}}")
                 }
@@ -96,8 +107,25 @@ fn main() {
         }
         Some("--foreground") => {
             for line in input.lines() {
-                if line.unwrap().contains("udid") {
+                let line = line.unwrap();
+                if line.contains("udid") {
                     writeln!(out, r#"{{"event":"foreground","appId":"sample"}}"#).unwrap();
+                } else if line.contains("refreshForeground") {
+                    let id: u64 = line
+                        .split_once(r#""refreshId":"#)
+                        .unwrap()
+                        .1
+                        .split([',', '}'])
+                        .next()
+                        .unwrap()
+                        .parse()
+                        .unwrap();
+                    writeln!(
+                        out,
+                        r#"{{"event":"foreground","appId":"stale","refreshId":0}}"#
+                    )
+                    .unwrap();
+                    writeln!(out, r#"{{"event":"foreground","appId":"sample2","uncertain":{},"refreshId":{id}}}"#, id == 1).unwrap();
                 } else {
                     writeln!(out,r#"{{"event":"nodes","id":1,"appId":"sample","stale":false,"nodes":[{{"role":"label","label":"demo"}}]}}"#).unwrap();
                 }

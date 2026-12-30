@@ -27,6 +27,24 @@ pub(crate) fn command(path: &Path) -> Command {
     cmd
 }
 
+pub(crate) fn receive_until<T>(
+    stop: &std::sync::atomic::AtomicBool,
+    deadline: Instant,
+    mut receive: impl FnMut(Duration) -> Result<T>,
+) -> Result<T> {
+    while !stop.load(std::sync::atomic::Ordering::Acquire) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(Error::Timeout);
+        }
+        match receive(remaining.min(Duration::from_millis(50))) {
+            Err(Error::Timeout) => continue,
+            result => return result,
+        }
+    }
+    Err(Error::Disconnected)
+}
+
 pub(crate) struct Process(pub Child);
 impl Process {
     pub fn wait(&mut self, timeout: Duration) -> Result<bool> {
