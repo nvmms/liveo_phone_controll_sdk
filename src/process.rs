@@ -184,9 +184,23 @@ pub(crate) mod json {
             })?
         }
         pub fn request(&mut self, msg: Value, seconds: u64) -> Result<Packet> {
+            self.request_with_detail(msg, seconds, &mut None)
+        }
+        pub fn request_with_detail(
+            &mut self,
+            msg: Value,
+            seconds: u64,
+            detail: &mut Option<String>,
+        ) -> Result<Packet> {
+            *detail = None;
             self.send(&msg, false)?;
             let p = self.recv(Duration::from_secs(seconds))?;
             if p.header["ok"] != true {
+                *detail = p.header["error"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.chars().filter(|c| !c.is_control()).take(300).collect());
                 return Err(Error::NotReady("mirror host request"));
             }
             Ok(p)

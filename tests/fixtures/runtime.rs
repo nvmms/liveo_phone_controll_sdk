@@ -83,6 +83,7 @@ fn main() {
             }
         }
         None => {
+            let mut sent_frame = false;
             for line in input.lines() {
                 let s = line.unwrap();
                 if s.contains("devices") {
@@ -93,7 +94,13 @@ fn main() {
                 } else if s.contains("open") {
                     assert!(s.contains("00008110-0011223344556677"));
                     writeln!(out, r#"{{"ok":true}}"#).unwrap();
+                } else if sent_frame && s.contains(r#""maxWidth":1"#) && s.contains(r#""maxHeight":1"#) {
+                    writeln!(out,r#"{{"ok":true,"bytes":4,"width":1,"height":1,"orientation":0,"muxPort":5000}}"#).unwrap();
+                    out.write_all(&[1u8; 4]).unwrap();
+                } else if sent_frame {
+                    writeln!(out, r#"{{"ok":false,"error":"mock frame failure (-4)"}}"#).unwrap();
                 } else {
+                    sent_frame = true;
                     writeln!(out,r#"{{"ok":true,"bytes":16,"width":2,"height":2,"orientation":0,"muxPort":5000}}"#).unwrap();
                     out.write_all(&[1u8; 16]).unwrap();
                 }

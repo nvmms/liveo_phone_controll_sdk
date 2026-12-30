@@ -101,9 +101,18 @@ fn adapters_with_external_protocol_peers() {
     assert_eq!(i.nodes().unwrap().nodes[0].label, "demo");
     i.set_control(true).unwrap();
     assert!(i.capabilities().input_text);
+    let preview = i.next_preview(1).unwrap().unwrap();
+    assert_eq!((preview.native_width, preview.native_height), (2, 2));
+    assert_eq!((preview.frame.width, preview.frame.height), (1, 1));
+    assert!(i.capabilities().touch);
     i.tap(p).unwrap();
     i.press_key(Key::Space).unwrap();
     i.input_text("你好").unwrap();
+    assert!(i.next_frame().is_err());
+    assert_eq!(i.mirror_error(), Some("mock frame failure (-4)"));
+    assert!(!i.capabilities().touch);
+    i.start_mirror().unwrap();
+    assert_eq!(i.mirror_error(), None);
     i.stop_mirror().unwrap();
     assert!(!i.capabilities().touch);
     i.disconnect().unwrap();

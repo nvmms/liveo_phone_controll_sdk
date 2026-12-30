@@ -101,6 +101,7 @@ impl Adapter for IosAdapter {
             udid: raw.to_owned(),
             bridge: None,
             host: None,
+            mirror_error: None,
             geometry: None,
             mux: 0,
         }))
@@ -114,6 +115,13 @@ struct Geometry {
     rotation: i64,
 }
 impl Geometry {
+    fn matches_preview(self, scaled: Geometry) -> bool {
+        // Allow the host to round down or align the short side to even pixels.
+        scaled.rotation == self.rotation
+            && scaled.w <= self.w
+            && scaled.h <= self.h
+            && (scaled.w * self.h).abs_diff(scaled.h * self.w) <= 2 * self.w.max(self.h)
+    }
     fn map(self, p: Point) -> Result<(f64, f64)> {
         if p.x >= self.w || p.y >= self.h {
             return Err(Error::Invalid("touch position"));
@@ -167,24 +175,29 @@ struct Phone {
     // Release touch before closing the shared USB capture.
     bridge: Option<Bridge>,
     host: Option<Pipe>,
+    mirror_error: Option<String>,
     geometry: Option<Geometry>,
     mux: u16,
 }
 impl Phone {
-    fn read(&mut self, force: bool) -> Result<Option<Frame>> {
+    fn fetch(&mut self, force: bool, edge: u32) -> Result<Option<(Geometry, Frame)>> {
         let host = self
             .host
             .as_mut()
             .ok_or(Error::NotReady("start mirror first"))?;
-        let packet = host.request(
-            json!({"cmd":"frame","force":force,"maxWidth":0,"maxHeight":0}),
+        let packet = host.request_with_detail(
+            json!({"cmd":"frame","force":force,"maxWidth":edge,"maxHeight":edge}),
             10,
+            &mut self.mirror_error,
         )?;
         self.mux = packet.header["muxPort"]
             .as_u64()
             .and_then(|n| u16::try_from(n).ok())
             .unwrap_or(0);
-        let Some((g, f)) = decode(packet)? else {
+        decode(packet)
+    }
+    fn read(&mut self, force: bool) -> Result<Option<Frame>> {
+        let Some((g, f)) = self.fetch(force, 0)? else {
             return Ok(None);
         };
         if self.geometry != Some(g) {
@@ -192,6 +205,25 @@ impl Phone {
             self.geometry = Some(g);
         }
         Ok(Some(f))
+    }
+    fn preview(&mut self, edge: u32) -> Result<Option<PreviewFrame>> {
+        let Some(native) = self.geometry.filter(|g| edge > 0 && edge < g.w.max(g.h)) else {
+            return self.read(false).map(|f| f.map(Into::into));
+        };
+        let Some((geometry, frame)) = self.fetch(false, edge)? else {
+            return Ok(None);
+        };
+        if !native.matches_preview(geometry) {
+            // Never apply an old touch transform to a newly rotated frame.
+            self.bridge = None;
+            self.geometry = None;
+            return self.read(true).map(|f| f.map(Into::into));
+        }
+        Ok(Some(PreviewFrame {
+            frame,
+            native_width: native.w,
+            native_height: native.h,
+        }))
     }
     fn access(&self) -> Result<(Pipe, Option<String>)> {
         let path = self
@@ -248,16 +280,31 @@ impl Device for Phone {
             ..Default::default()
         }
     }
+    fn mirror_error(&self) -> Option<&str> {
+        self.mirror_error.as_deref()
+    }
     fn start_mirror(&mut self) -> Result<()> {
         if self.host.is_none() {
+            self.mirror_error = None;
             let mut host = self.config.host()?;
-            host.request(json!({"cmd":"open","id":self.udid}), 70)?;
+            host.request_with_detail(
+                json!({"cmd":"open","id":self.udid}),
+                70,
+                &mut self.mirror_error,
+            )?;
             self.host = Some(host);
         }
         Ok(())
     }
     fn next_frame(&mut self) -> Result<Option<Frame>> {
         let result = self.read(false);
+        if result.is_err() {
+            let _ = self.stop_mirror();
+        }
+        result
+    }
+    fn next_preview(&mut self, max_edge: u32) -> Result<Option<PreviewFrame>> {
+        let result = self.preview(max_edge);
         if result.is_err() {
             let _ = self.stop_mirror();
         }
@@ -635,6 +682,9 @@ mod tests {
             rotation: 1,
         };
         assert_eq!(g.map(Point { x: 25, y: 100 }).unwrap(), (0.5, 0.75));
+        assert!(g.matches_preview(Geometry { w: 50, h: 100, ..g }));
+        assert!(!g.matches_preview(Geometry { w: 100, h: 50, ..g }));
+        assert!(!g.matches_preview(Geometry { rotation: 2, ..g }));
         assert!(g.map(Point { x: 100, y: 100 }).is_err());
         assert!(
             decode(Packet {

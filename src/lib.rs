@@ -114,6 +114,23 @@ pub struct Frame {
     pub bytes: Vec<u8>,
 }
 
+/// A display copy. Use the native dimensions for input and node coordinates.
+pub struct PreviewFrame {
+    pub frame: Frame,
+    pub native_width: u32,
+    pub native_height: u32,
+}
+
+impl From<Frame> for PreviewFrame {
+    fn from(frame: Frame) -> Self {
+        Self {
+            native_width: frame.width,
+            native_height: frame.height,
+            frame,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
     pub parent: Option<usize>,
@@ -138,9 +155,19 @@ pub trait Device: Send {
     fn start_mirror(&mut self) -> Result<()> {
         Err(Error::Unsupported("mirror"))
     }
+    /// Optional detail from the last failed mirror open or frame request.
+    /// Treat as untrusted, local display text. Never use it to decide on an install.
+    fn mirror_error(&self) -> Option<&str> {
+        None
+    }
     /// Pull one frame/packet. None means no new frame is ready.
     fn next_frame(&mut self) -> Result<Option<Frame>> {
         Err(Error::Unsupported("mirror"))
+    }
+    /// Request a smaller preview when supported by the host. The limit is a
+    /// hint; initial frames and frames after rotation may be full resolution.
+    fn next_preview(&mut self, _max_edge: u32) -> Result<Option<PreviewFrame>> {
+        self.next_frame().map(|frame| frame.map(Into::into))
     }
     fn stop_mirror(&mut self) -> Result<()> {
         Ok(())
