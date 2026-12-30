@@ -348,6 +348,24 @@ impl Device for Phone {
             .get(&["shell", "input", "keyevent", &code.to_string()])?;
         Ok(())
     }
+    fn type_key(&mut self, key: Keystroke) -> Result<()> {
+        // scrcpy 3.3.3 INJECT_KEYCODE: type, action, code, repeat, meta (big-endian).
+        // Keep down/up together on the existing socket, without spawning adb.
+        let meta: u32 = if key.ctrl {
+            0x3000
+        } else if key.shift {
+            0x41
+        } else {
+            0
+        };
+        let mut packet = [0; 28];
+        for (action, event) in packet.as_chunks_mut::<14>().0.iter_mut().enumerate() {
+            event[1] = action as u8;
+            event[2..6].copy_from_slice(&u32::from(key.android).to_be_bytes());
+            event[10..14].copy_from_slice(&meta.to_be_bytes());
+        }
+        self.stream()?.send(&packet)
+    }
     fn input_text(&mut self, text: &str) -> Result<()> {
         self.write_text(text, true)
     }

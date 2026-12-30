@@ -419,9 +419,6 @@ impl Device for Phone {
     }
     fn press_key(&mut self, key: Key) -> Result<()> {
         self.control(|b| {
-            if !b.keyboard {
-                return Err(Error::Unsupported("USB keyboard"));
-            }
             let code = match key {
                 Key::Enter => 40,
                 Key::Backspace => 42,
@@ -433,10 +430,18 @@ impl Device for Phone {
                 Key::Up => 82,
                 _ => return Err(Error::Unsupported("navigation key")),
             };
-            b.send(json!({"kind":"keyboard_batch","usages":[code],"releaseAll":false}))?;
-            thread::sleep(Duration::from_millis(20));
-            b.send(json!({"kind":"keyboard_batch","usages":[],"releaseAll":true}))
+            b.tap_key(code, None)
         })
+    }
+    fn type_key(&mut self, key: Keystroke) -> Result<()> {
+        let modifier = if key.ctrl {
+            Some(0xe3) // Command
+        } else if key.shift {
+            Some(0xe1)
+        } else {
+            None
+        };
+        self.control(|b| b.tap_key(key.usage, modifier))
     }
     fn input_text(&mut self, text: &str) -> Result<()> {
         self.control(|b| b.input(text))
@@ -642,6 +647,24 @@ impl Bridge {
             );
         }
         self.pipe.send(&msg, true)
+    }
+    fn tap_key(&mut self, usage: u8, modifier: Option<u8>) -> Result<()> {
+        if !self.keyboard {
+            return Err(Error::Unsupported("USB keyboard"));
+        }
+        // Each iUsbBridge report replaces the full keyboard state. iOS needs
+        // to observe Shift / Command before the key itself.
+        let mut usages = vec![usage];
+        if let Some(m) = modifier {
+            self.send(json!({"kind":"keyboard_batch","usages":[m],"releaseAll":false}))?;
+            thread::sleep(Duration::from_millis(20));
+            usages.push(m);
+        }
+        let down = self.send(json!({"kind":"keyboard_batch","usages":usages,"releaseAll":false}));
+        if down.is_ok() {
+            thread::sleep(Duration::from_millis(20));
+        }
+        down.and(self.send(json!({"kind":"keyboard_batch","usages":[],"releaseAll":true})))
     }
     fn input(&mut self, text: &str) -> Result<()> {
         if !self.paste {

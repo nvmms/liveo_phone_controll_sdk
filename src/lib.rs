@@ -4,6 +4,8 @@
 #[cfg(feature = "android")]
 pub mod android;
 mod discovery;
+mod keyboard;
+pub use keyboard::Keystroke;
 #[cfg(feature = "ios")]
 pub mod ios;
 #[cfg(any(feature = "android", feature = "ios"))]
@@ -228,6 +230,10 @@ pub trait Device: Send {
     }
     fn press_key(&mut self, _key: Key) -> Result<()> {
         Err(Error::Unsupported("keys"))
+    }
+    /// Tap a desktop keyboard key, including its modifiers. Requires an active mirror.
+    fn type_key(&mut self, _key: Keystroke) -> Result<()> {
+        Err(Error::Unsupported("keyboard"))
     }
     /// May overwrite the device clipboard. Does not press Enter.
     fn input_text(&mut self, _text: &str) -> Result<()> {

@@ -45,6 +45,7 @@ fn main() {
             writeln!(out,r#"{{"event":"ready","udid":"00008110-0011223344556677","gateOpen":true,"authMode":"usb","generation":2,"protocol":2,"transport":"usb","capabilities":["iphoneMirror.usb_touch.v2","iphoneMirror.usb_keyboard.v1","iphoneMirror.clipboard.rpc.v1"]}}"#).unwrap();
             let mut prefix = [0; 4];
             let mut seen = vec![];
+            let mut keys = Vec::new();
             while input.read_exact(&mut prefix).is_ok() {
                 let mut bytes = vec![0; u32::from_le_bytes(prefix) as usize];
                 input.read_exact(&mut bytes).unwrap();
@@ -54,10 +55,19 @@ fn main() {
                     seen.push("touch");
                 }
                 if msg.contains("keyboard_batch") {
-                    seen.push("key");
+                    let usages = msg
+                        .split_once(r#""usages":["#)
+                        .unwrap()
+                        .1
+                        .split(']')
+                        .next()
+                        .unwrap();
+                    assert_eq!(msg.contains(r#""releaseAll":true"#), usages.is_empty());
+                    keys.push(usages.to_string());
                 }
                 if msg.contains("paste_text") {
-                    assert_eq!(seen, ["touch", "touch", "key", "key"]);
+                    assert_eq!(seen, ["touch", "touch"]);
+                    assert_eq!(keys, ["44", "", "225", "30,225", "", "227", "4,227", ""]);
                     assert!(msg.contains("你好"));
                     let id = msg
                         .split_once(r#""requestId":""#)
@@ -94,7 +104,10 @@ fn main() {
                 } else if s.contains("open") {
                     assert!(s.contains("00008110-0011223344556677"));
                     writeln!(out, r#"{{"ok":true}}"#).unwrap();
-                } else if sent_frame && s.contains(r#""maxWidth":1"#) && s.contains(r#""maxHeight":1"#) {
+                } else if sent_frame
+                    && s.contains(r#""maxWidth":1"#)
+                    && s.contains(r#""maxHeight":1"#)
+                {
                     writeln!(out,r#"{{"ok":true,"bytes":4,"width":1,"height":1,"orientation":0,"muxPort":5000}}"#).unwrap();
                     out.write_all(&[1u8; 4]).unwrap();
                 } else if sent_frame {

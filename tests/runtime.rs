@@ -65,6 +65,16 @@ fn adapters_with_external_protocol_peers() {
         control.read_exact(&mut contacts).unwrap();
         assert_eq!(&contacts[..2], &[2, 0]);
         assert_eq!(&contacts[32..34], &[2, 1]);
+        for (code, meta) in [(29u32, 0x41u32), (31, 0x3000), (67, 0)] {
+            for action in [0, 1] {
+                let mut packet = [0; 14];
+                control.read_exact(&mut packet).unwrap();
+                assert_eq!(packet[..2], [0, action]);
+                assert_eq!(packet[2..6], code.to_be_bytes());
+                assert_eq!(packet[6..10], [0; 4]);
+                assert_eq!(packet[10..], meta.to_be_bytes());
+            }
+        }
         let mut text = [0; 20];
         control.read_exact(&mut text).unwrap();
         assert_eq!(&text[14..], "你好".as_bytes());
@@ -88,6 +98,12 @@ fn adapters_with_external_protocol_peers() {
     };
     assert_eq!(frame.bytes, b"x");
     a.tap(p).unwrap();
+    a.type_key(Keystroke::new("A", false, false).unwrap())
+        .unwrap();
+    a.type_key(Keystroke::new("c", false, true).unwrap())
+        .unwrap();
+    a.type_key(Keystroke::new("Backspace", false, false).unwrap())
+        .unwrap();
     a.input_text("你好").unwrap();
     assert_eq!(a.clipboard().unwrap(), "abc");
     a.disconnect().unwrap();
@@ -114,6 +130,10 @@ fn adapters_with_external_protocol_peers() {
     assert!(i.capabilities().touch);
     i.tap(p).unwrap();
     i.press_key(Key::Space).unwrap();
+    i.type_key(Keystroke::new("!", false, false).unwrap())
+        .unwrap();
+    i.type_key(Keystroke::new("a", false, true).unwrap())
+        .unwrap();
     i.input_text("你好").unwrap();
     assert!(i.next_frame().is_err());
     assert_eq!(i.mirror_error(), Some("mock frame failure (-4)"));
