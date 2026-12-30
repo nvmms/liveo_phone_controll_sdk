@@ -1,0 +1,16 @@
+[package]
+name = "liveo-phone-control-sdk"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Adapter-based phone discovery, mirroring and control for desktop hosts"
+include = ["src/**", "tests/**", "Cargo.toml", "LICENSE", "README.md"]
+
+[features]
+default = []
+android = ["dep:quick-xml"]
+ios = ["dep:serde_json"]
+
+[dependencies]
+quick-xml = { version = "0.42", optional = true }
+serde_json = { version = "1", optional = true }

@@ -1,0 +1,122 @@
+#![cfg(all(feature = "android", feature = "ios"))]
+use liveo_phone_control_sdk::*;
+use std::{
+    io::{Read, Write},
+    net::TcpListener,
+    process::Command,
+    thread,
+    time::Duration,
+};
+
+#[test]
+fn adapters_with_external_protocol_peers() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("liveo-{}-{port}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let helper = dir.join(format!("mock{port}{}", std::env::consts::EXE_SUFFIX));
+    let status = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+        .args([
+            "-C",
+            "debuginfo=0",
+            "--edition=2024",
+            "tests/fixtures/runtime.rs",
+            "-o",
+        ])
+        .arg(&helper)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let mut sdk = DeviceSdk::new();
+    sdk.register(
+        android::AndroidAdapter::new(&helper)
+            .unwrap()
+            .with_scrcpy(&helper)
+            .unwrap(),
+    )
+    .unwrap();
+    sdk.register(
+        ios::IosAdapter::new(&helper)
+            .unwrap()
+            .with_reader(&helper)
+            .unwrap()
+            .with_bridge(&helper)
+            .unwrap(),
+    )
+    .unwrap();
+    let report = sdk.discover();
+    assert!(report.errors.is_empty());
+    assert_eq!(report.devices.len(), 2);
+    let mut a = sdk.connect(report.devices.keys().next().unwrap()).unwrap();
+    let mut i = sdk.connect(report.devices.keys().last().unwrap()).unwrap();
+    assert_eq!(a.foreground_app().unwrap().as_deref(), Some("org.example"));
+    assert_eq!(a.nodes().unwrap().nodes[0].label, "one");
+    assert_eq!(a.screenshot().unwrap().format, Format::Png);
+    let peer = thread::spawn(move || {
+        let (mut video, _) = listener.accept().unwrap();
+        video.write_all(b"\0h264\0\0\0\x20\0\0\0\x40").unwrap();
+        let (mut control, _) = listener.accept().unwrap();
+        control
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        video.write_all(b"\x40\0\0\0\0\0\0\x01\0\0\0\x01x").unwrap();
+        let mut contacts = [0; 64];
+        control.read_exact(&mut contacts).unwrap();
+        assert_eq!(&contacts[..2], &[2, 0]);
+        assert_eq!(&contacts[32..34], &[2, 1]);
+        let mut text = [0; 20];
+        control.read_exact(&mut text).unwrap();
+        assert_eq!(&text[14..], "你好".as_bytes());
+        assert_eq!(text[9], 1);
+        let mut query = [0; 2];
+        control.read_exact(&mut query).unwrap();
+        assert_eq!(query, [8, 0]);
+        control.write_all(b"\0\0\0\0\x03abc").unwrap();
+        assert_eq!(control.read(&mut query).unwrap(), 0);
+    });
+    let p = Point { x: 1, y: 1 };
+    assert!(a.tap(p).is_err());
+    a.start_mirror().unwrap();
+    a.set_control(true).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let frame = loop {
+        if let Some(f) = a.next_frame().unwrap() {
+            break f;
+        }
+        assert!(std::time::Instant::now() < deadline);
+    };
+    assert_eq!(frame.bytes, b"x");
+    a.tap(p).unwrap();
+    a.input_text("你好").unwrap();
+    assert_eq!(a.clipboard().unwrap(), "abc");
+    a.disconnect().unwrap();
+    peer.join().unwrap();
+    assert!(i.set_control(true).is_err());
+    assert_eq!(i.screenshot().unwrap().format, Format::Bgra);
+    assert!(i.next_frame().is_err());
+    i.start_mirror().unwrap();
+    assert_eq!(i.next_frame().unwrap().unwrap().bytes.len(), 16);
+    assert_eq!(i.foreground_app().unwrap().as_deref(), Some("sample"));
+    assert_eq!(i.nodes().unwrap().nodes[0].label, "demo");
+    i.set_control(true).unwrap();
+    assert!(i.capabilities().input_text);
+    i.tap(p).unwrap();
+    i.press_key(Key::Space).unwrap();
+    i.input_text("你好").unwrap();
+    i.stop_mirror().unwrap();
+    assert!(!i.capabilities().touch);
+    i.disconnect().unwrap();
+    std::fs::remove_file(&helper).unwrap();
+    let symbols = helper.with_extension("pdb");
+    if symbols.is_file() {
+        std::fs::remove_file(symbols).unwrap();
+    }
+    for _ in 0..20 {
+        if std::fs::remove_dir(&dir).is_ok() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    std::fs::remove_dir(dir).unwrap();
+}
