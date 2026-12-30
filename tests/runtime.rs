@@ -112,7 +112,7 @@ fn adapters_with_external_protocol_peers() {
     assert_eq!(i.screenshot().unwrap().format, Format::Bgra);
     assert!(i.next_frame().is_err());
     i.start_mirror().unwrap();
-    assert_eq!(i.next_frame().unwrap().unwrap().bytes.len(), 16);
+    assert_eq!(i.next_frame().unwrap().unwrap().bytes.len(), 100 * 200 * 4);
     assert_eq!(i.foreground_app().unwrap().as_deref(), Some("sample"));
     assert_eq!(i.nodes().unwrap().nodes[0].label, "demo");
     assert!(!i.poll_enable_control().unwrap());
@@ -125,10 +125,18 @@ fn adapters_with_external_protocol_peers() {
     }
     assert!(i.capabilities().input_text);
     let preview = i.next_preview(1).unwrap().unwrap();
-    assert_eq!((preview.native_width, preview.native_height), (2, 2));
+    assert_eq!((preview.native_width, preview.native_height), (100, 200));
     assert_eq!((preview.frame.width, preview.frame.height), (1, 1));
     assert!(i.capabilities().touch);
-    i.tap(p).unwrap();
+    let edge = Point { x: 50, y: 199 };
+    let middle = Point { x: 50, y: 100 };
+    i.touch(Touch::Down, edge).unwrap();
+    i.touch(Touch::Move, middle).unwrap();
+    i.touch(Touch::Move, middle).unwrap();
+    i.touch(Touch::Up, middle).unwrap();
+    i.touch(Touch::Down, p).unwrap();
+    i.touch(Touch::Move, edge).unwrap();
+    i.touch(Touch::Up, edge).unwrap();
     i.press_key(Key::Space).unwrap();
     i.type_key(Keystroke::new("!", false, false).unwrap())
         .unwrap();

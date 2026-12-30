@@ -51,8 +51,20 @@ fn main() {
                 input.read_exact(&mut bytes).unwrap();
                 let msg = String::from_utf8(bytes).unwrap();
                 assert!(msg.contains(r#""generation":2"#) && msg.contains("iphoneMirror.touch.v2"));
+                assert!(!msg.contains("button_event"));
                 if msg.contains("touch_batch") {
-                    seen.push("touch");
+                    assert_eq!(msg.contains(r#""edgeSwipe":true"#), seen.len() < 4);
+                    if seen.is_empty() {
+                        assert!(msg.contains(r#""normalizedY":0.995"#));
+                    }
+                    let action = msg
+                        .split_once(r#""action":""#)
+                        .unwrap()
+                        .1
+                        .split('"')
+                        .next()
+                        .unwrap();
+                    seen.push(action.to_owned());
                 }
                 if msg.contains("keyboard_batch") {
                     let usages = msg
@@ -66,7 +78,7 @@ fn main() {
                     keys.push(usages.to_string());
                 }
                 if msg.contains("paste_text") {
-                    assert_eq!(seen, ["touch", "touch"]);
+                    assert_eq!(seen, ["down", "move", "move", "up", "down", "move", "up"]);
                     assert_eq!(keys, ["44", "", "225", "30,225", "", "227", "4,227", ""]);
                     assert!(msg.contains("你好"));
                     let id = msg
@@ -114,8 +126,8 @@ fn main() {
                     writeln!(out, r#"{{"ok":false,"error":"mock frame failure (-4)"}}"#).unwrap();
                 } else {
                     sent_frame = true;
-                    writeln!(out,r#"{{"ok":true,"bytes":16,"width":2,"height":2,"orientation":0,"muxPort":5000}}"#).unwrap();
-                    out.write_all(&[1u8; 16]).unwrap();
+                    writeln!(out,r#"{{"ok":true,"bytes":80000,"width":100,"height":200,"orientation":0,"muxPort":5000}}"#).unwrap();
+                    out.write_all(&[1u8; 80000]).unwrap();
                 }
                 out.flush().unwrap();
             }

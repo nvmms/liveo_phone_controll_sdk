@@ -398,22 +398,29 @@ impl Device for Phone {
         Ok(false)
     }
     fn touch(&mut self, phase: Touch, p: Point) -> Result<()> {
-        let (x, y) = self
-            .geometry
-            .ok_or(Error::NotReady("first frame"))?
-            .map(p)?;
+        let geometry = self.geometry.ok_or(Error::NotReady("first frame"))?;
+        let (x, y) = geometry.map(p)?;
         self.control(|b| {
-            if (phase == Touch::Down) == b.held {
-                return Err(Error::Invalid("touch sequence"));
-            }
+            // Universal HID does not carry a starting edge. Indigo needs the
+            // same edgeSwipe route on every report, including release.
+            let route = match (phase, b.held) {
+                (Touch::Down, None) if p.y * 200 >= geometry.h * 199 => TouchRoute::Edge,
+                (Touch::Down, None) => TouchRoute::Regular,
+                (Touch::Move | Touch::Up, Some(route)) => route,
+                _ => return Err(Error::Invalid("touch sequence")),
+            };
             let action = match phase {
                 Touch::Down => "down",
                 Touch::Move => "move",
                 Touch::Up => "up",
             };
-            let contact = json!({"pointerId":0,"action":action,"normalizedX":x,"normalizedY":y});
+            let mut contact =
+                json!({"pointerId":0,"action":action,"normalizedX":x,"normalizedY":y});
+            if matches!(route, TouchRoute::Edge) {
+                contact["edgeSwipe"] = json!(true);
+            }
             b.send(json!({"kind":"touch_batch","points":[contact]}))?;
-            b.held = phase != Touch::Up;
+            b.held = (phase != Touch::Up).then_some(route);
             Ok(())
         })
     }
@@ -495,13 +502,19 @@ fn parse_snapshot(v: Value, app: &str) -> Result<Snapshot> {
     })
 }
 
+#[derive(Clone, Copy)]
+enum TouchRoute {
+    Regular,
+    Edge,
+}
+
 struct Bridge {
     pipe: Pipe,
     generation: u64,
     seq: u64,
     keyboard: bool,
     paste: bool,
-    held: bool,
+    held: Option<TouchRoute>,
     shared_mux: Option<u16>,
 }
 fn ready(v: &Value, id: &str) -> Result<(u64, bool, bool)> {
@@ -577,7 +590,7 @@ impl Bridge {
             seq: 0,
             keyboard: false,
             paste: false,
-            held: false,
+            held: None,
             shared_mux: None,
         })
     }

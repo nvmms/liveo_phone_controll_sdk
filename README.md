@@ -85,6 +85,7 @@ fn handle_selected(sdk: &DeviceSdk, selected: &DeviceId, click: Option<Point>) -
 
 - 坐标以当前设备画面左上角为原点。Android 流尺寸取自初始握手，旋转或分辨率变化后应重新开启投屏。iOS 画面尺寸或朝向变化会释放反控，需要重新启用。手势单位为像素和 Duration。Android 独立滑动使用 ADB 屏幕坐标。
 - `next_frame()` 返回一份数据或 `None`。Android 按顺序消费 H.264 包，配置包用于初始化解码器，队列有界。iOS 每次调用才请求一帧。宿主负责渲染、帧率和截图存储。流式收帧和阻塞式操作在同一会话内串行执行。
+- iOS 从画面最底部 0.5% 内按下时，整段触摸通过 iUsbBridge 的 `edgeSwipe` 通道发送。持续发送同一位置的移动事件可表达停留，松开时发送 `Touch::Up`。系统手势由 iOS 识别。
 - 投屏反控就绪且 `keys` 可用时，`type_key(Keystroke::new("A", false, false)?)` 可发送一次完整的按下和松开。参数为键名或实际字符、Shift、Ctrl。支持美式布局的可打印 ASCII、编辑键、方向键和 Ctrl+A/C/X/Z（iOS 映射到 Command）。输入法由用户在手机上手动切换。电脑输入法提交及电脑粘贴可使用 `input_text()`。
 - `input_text()` 可能覆盖手机剪贴板，不会按发送键。Android 成功仅表示控制包已写出。iOS 成功表示桥已确认操作。两者都不证明目标应用已收到文本。超时后不要自动重发。
 - `nodes()` 提供标准字段、原始属性和 `Snapshot.raw`。iOS 返回读取器提供的 JSON 数据，不补全缺失节点。现有灵跃读取器只覆盖部分应用和控件。SDK 在每次查询时临时启动它，结束后关闭。应用自行决定如何处理敏感数据。
