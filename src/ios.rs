@@ -99,6 +99,7 @@ impl Adapter for IosAdapter {
         Ok(Box::new(Phone {
             config: self.clone(),
             udid: raw.to_owned(),
+            connecting: None,
             bridge: None,
             host: None,
             mirror_error: None,
@@ -173,6 +174,7 @@ struct Phone {
     config: IosAdapter,
     udid: String,
     // Release touch before closing the shared USB capture.
+    connecting: Option<(Bridge, Instant)>,
     bridge: Option<Bridge>,
     host: Option<Pipe>,
     mirror_error: Option<String>,
@@ -201,6 +203,7 @@ impl Phone {
             return Ok(None);
         };
         if self.geometry != Some(g) {
+            self.connecting = None;
             self.bridge = None;
             self.geometry = Some(g);
         }
@@ -215,6 +218,7 @@ impl Phone {
         };
         if !native.matches_preview(geometry) {
             // Never apply an old touch transform to a newly rotated frame.
+            self.connecting = None;
             self.bridge = None;
             self.geometry = None;
             return self.read(true).map(|f| f.map(Into::into));
@@ -311,6 +315,7 @@ impl Device for Phone {
         result
     }
     fn stop_mirror(&mut self) -> Result<()> {
+        self.connecting = None;
         self.bridge = None;
         self.geometry = None;
         self.mux = 0;
@@ -357,24 +362,40 @@ impl Device for Phone {
     }
     fn set_control(&mut self, enabled: bool) -> Result<()> {
         if !enabled {
+            self.connecting = None;
             self.bridge = None;
             return Ok(());
         }
+        while !self.poll_enable_control()? {
+            thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    }
+    fn poll_enable_control(&mut self) -> Result<bool> {
         if self.bridge.is_some() {
-            return self.control(|_| Ok(()));
+            self.control(|_| Ok(()))?;
+            return Ok(true);
+        }
+        let geometry = self.geometry.ok_or(Error::NotReady("first frame"))?;
+        if let Some((mut bridge, deadline)) = self.connecting.take() {
+            if Instant::now() >= deadline {
+                return Err(Error::Timeout);
+            }
+            if bridge.poll_ready(&self.udid, geometry)? {
+                self.bridge = Some(bridge);
+                return Ok(true);
+            }
+            self.connecting = Some((bridge, deadline));
+            return Ok(false);
         }
         let path = self
             .config
             .bridge
             .as_ref()
             .ok_or(Error::Unsupported("USB touch bridge"))?;
-        self.bridge = Some(Bridge::open(
-            path,
-            &self.udid,
-            self.geometry.ok_or(Error::NotReady("first frame"))?,
-            self.mux,
-        )?);
-        Ok(())
+        let bridge = Bridge::start(path, &self.udid, geometry, self.mux)?;
+        self.connecting = Some((bridge, Instant::now() + Duration::from_secs(360)));
+        Ok(false)
     }
     fn touch(&mut self, phase: Touch, p: Point) -> Result<()> {
         let (x, y) = self
@@ -502,7 +523,7 @@ fn ready(v: &Value, id: &str) -> Result<(u64, bool, bool)> {
     ))
 }
 impl Bridge {
-    fn open(path: &Path, udid: &str, g: Geometry, mux: u16) -> Result<Self> {
+    fn start(path: &Path, udid: &str, g: Geometry, mux: u16) -> Result<Self> {
         let dir = path.parent().ok_or(Error::Invalid("bridge directory"))?;
         let id = identity(udid)?;
         let mut target = udid.to_owned();
@@ -545,7 +566,7 @@ impl Bridge {
                 format!("127.0.0.1:{mux}"),
             );
         }
-        let mut b = Self {
+        Ok(Self {
             pipe: Pipe::open(&mut cmd, false)?,
             generation: 0,
             seq: 0,
@@ -553,27 +574,31 @@ impl Bridge {
             paste: false,
             held: false,
             shared_mux: None,
-        };
-        let deadline = Instant::now() + Duration::from_secs(360);
-        loop {
-            let event = b
-                .pipe
-                .recv(deadline.saturating_duration_since(Instant::now()))?
-                .header;
+        })
+    }
+    fn poll_ready(&mut self, udid: &str, g: Geometry) -> Result<bool> {
+        // Drain at most one pipe buffer, leaving time for capture and stop.
+        for _ in 0..8 {
+            let event = match self.pipe.recv(Duration::ZERO) {
+                Ok(packet) => packet.header,
+                Err(Error::Timeout) => return Ok(false),
+                Err(e) => return Err(e),
+            };
             if event["event"] == "ready" {
-                (b.generation, b.keyboard, b.paste) = ready(&event, &id)?;
+                (self.generation, self.keyboard, self.paste) = ready(&event, &identity(udid)?)?;
                 if event["capabilities"]
                     .as_array()
                     .unwrap()
                     .iter()
                     .any(|v| v == "iphoneMirror.touch_display_preview.v1")
                 {
-                    b.send(json!({"kind":"touch_display_preview","width":g.w.min(g.h),"height":g.w.max(g.h)}))?;
+                    self.send(json!({"kind":"touch_display_preview","width":g.w.min(g.h),"height":g.w.max(g.h)}))?;
                 }
-                return Ok(b);
+                return Ok(true);
             }
-            b.event(&event)?;
+            self.event(&event)?;
         }
+        Ok(false)
     }
     fn event(&mut self, v: &Value) -> Result<()> {
         match v["event"].as_str() {

@@ -78,7 +78,7 @@ fn adapters_with_external_protocol_peers() {
     let p = Point { x: 1, y: 1 };
     assert!(a.tap(p).is_err());
     a.start_mirror().unwrap();
-    a.set_control(true).unwrap();
+    assert!(a.poll_enable_control().unwrap());
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     let frame = loop {
         if let Some(f) = a.next_frame().unwrap() {
@@ -99,7 +99,14 @@ fn adapters_with_external_protocol_peers() {
     assert_eq!(i.next_frame().unwrap().unwrap().bytes.len(), 16);
     assert_eq!(i.foreground_app().unwrap().as_deref(), Some("sample"));
     assert_eq!(i.nodes().unwrap().nodes[0].label, "demo");
-    i.set_control(true).unwrap();
+    assert!(!i.poll_enable_control().unwrap());
+    assert!(!i.capabilities().touch);
+    assert!(i.next_preview(1).unwrap().is_some());
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !i.poll_enable_control().unwrap() {
+        assert!(std::time::Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
     assert!(i.capabilities().input_text);
     let preview = i.next_preview(1).unwrap().unwrap();
     assert_eq!((preview.native_width, preview.native_height), (2, 2));
@@ -113,6 +120,12 @@ fn adapters_with_external_protocol_peers() {
     assert!(!i.capabilities().touch);
     i.start_mirror().unwrap();
     assert_eq!(i.mirror_error(), None);
+    assert!(i.next_frame().unwrap().is_some());
+    assert!(!i.poll_enable_control().unwrap());
+    i.set_control(false).unwrap();
+    assert!(!i.capabilities().touch);
+    i.set_control(true).unwrap();
+    assert!(i.capabilities().touch);
     i.stop_mirror().unwrap();
     assert!(!i.capabilities().touch);
     i.disconnect().unwrap();

@@ -175,6 +175,12 @@ pub trait Device: Send {
     fn set_control(&mut self, _enabled: bool) -> Result<()> {
         Err(Error::Unsupported("control"))
     }
+    /// Start enabling input or advance an existing handshake. While pending
+    /// (false), keep reading frames and poll again. set_control(false) cancels.
+    fn poll_enable_control(&mut self) -> Result<bool> {
+        self.set_control(true)?;
+        Ok(true)
+    }
     fn screenshot(&mut self) -> Result<Frame> {
         Err(Error::Unsupported("screenshot"))
     }
